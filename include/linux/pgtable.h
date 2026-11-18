@@ -1130,6 +1130,22 @@ static inline bool arch_has_pfn_modify_check(void)
 # define PAGE_KERNEL_EXEC PAGE_KERNEL
 #endif
 
+#ifndef pmd_leaf
+static inline int pmd_leaf(pmd_t pmd) { return 0; }
+#endif
+
+#ifndef pud_leaf
+static inline int pud_leaf(pud_t pud) { return 0; }
+#endif
+
+#ifndef p4d_leaf
+static inline int p4d_leaf(p4d_t p4d) { return 0; }
+#endif
+
+#ifndef pud_index
+#define pud_index(addr)		(((addr) >> PUD_SHIFT) & (PTRS_PER_PUD - 1))
+#endif
+
 #endif /* !__ASSEMBLY__ */
 
 #if !defined(MAX_POSSIBLE_PHYSMEM_BITS) && !defined(CONFIG_64BIT)
@@ -1167,22 +1183,6 @@ static inline bool arch_has_pfn_modify_check(void)
 
 #ifndef mm_pmd_folded
 #define mm_pmd_folded(mm)	__is_defined(__PAGETABLE_PMD_FOLDED)
-#endif
-
-#ifndef pmd_leaf
-static inline int pmd_leaf(pmd_t pmd) { return 0; }
-#endif
-
-#ifndef pud_leaf
-static inline int pud_leaf(pud_t pud) { return 0; }
-#endif
-
-#ifndef p4d_leaf
-static inline int p4d_leaf(p4d_t p4d) { return 0; }
-#endif
-
-#ifndef pud_index
-#define pud_index(addr)		(((addr) >> PUD_SHIFT) & (PTRS_PER_PUD - 1))
 #endif
 
 #endif /* _LINUX_PGTABLE_H */
