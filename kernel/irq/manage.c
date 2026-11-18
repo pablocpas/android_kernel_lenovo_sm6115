@@ -1313,6 +1313,7 @@ static void unaffine_one_perf_thread(struct irqaction *action)
 
 static void affine_one_perf_irq(struct irq_desc *desc, unsigned int perf_flag)
 {
+	static struct cpumask avail;	/* serialized by perf_irqs_lock */
 	const struct cpumask *mask;
 	int *mask_index;
 	int cpu;
@@ -1325,7 +1326,12 @@ static void affine_one_perf_irq(struct irq_desc *desc, unsigned int perf_flag)
 		mask_index = &prime_cpu_index;
 	}
 
-	if (!cpumask_intersects(mask, cpu_online_mask)) {
+	/* CPUs isolated by core_ctl don't take perf-critical IRQs either */
+	cpumask_andnot(&avail, cpu_online_mask, cpu_isolated_mask);
+	if (!cpumask_intersects(mask, &avail))
+		cpumask_copy(&avail, cpu_online_mask);
+
+	if (!cpumask_intersects(mask, &avail)) {
 		WARN(1, "requested perf CPU is offline for %s\n", desc->name);
 		irq_set_affinity_locked(&desc->irq_data, cpu_online_mask, true);
 		return;
@@ -1333,7 +1339,7 @@ static void affine_one_perf_irq(struct irq_desc *desc, unsigned int perf_flag)
 
 	/* Balance the performance-critical IRQs across the given CPUs */
 	while (1) {
-		cpu = cpumask_next_and(*mask_index, mask, cpu_online_mask);
+		cpu = cpumask_next_and(*mask_index, mask, &avail);
 		if (cpu < nr_cpu_ids)
 			break;
 		*mask_index = -1;
