@@ -3717,10 +3717,10 @@ static void walk_mm(struct lruvec *lruvec, struct mm_struct *mm, struct lru_gen_
 		rcu_read_lock();
 
 		/* the caller might be holding the lock for write */
-		if (down_read_trylock(&mm->mmap_sem)) {
+		if (mmap_read_trylock(mm)) {
 			err = walk_page_range(walk->next_addr, ULONG_MAX, &mm_walk_ops);
 
-			up_read(&mm->mmap_sem);
+			mmap_read_unlock(mm);
 		}
 
 		rcu_read_unlock();
