@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Copyright (C) 2023 Sultan Alsawaf <sultan@kerneltoast.com>.
+ * Copyright (C) 2023-2024 Sultan Alsawaf <sultan@kerneltoast.com>.
  */
 
 /**
@@ -23,6 +23,15 @@
  * possible with explicit energy awareness. By fairly balancing load based on
  * relative utilization, all CPUs are kept at their lowest P-state necessary to
  * satisfy the overall load at any given moment.
+ *
+ * msm-4.19 (J606F): with WALT, both the CPU and the task utilization come from
+ * WALT, so they are measured the same way. WALT's runqueue sum only counts
+ * runnable tasks, so the waking task is added to every candidate, including
+ * its previous CPU. The schedtune boost is applied to the task utilization the
+ * way uclamp.min is upstream, CPUs isolated by core_ctl are skipped, and
+ * Qualcomm's placement boosts (sched_boost, per-task boost) keep using the
+ * stock energy-aware path. 4.19 still has a separate RCU-sched flavor, so the
+ * idle state is read under rcu_read_lock().
  */
 
 struct cass_cpu_cand {
@@ -33,18 +42,39 @@ struct cass_cpu_cand {
 };
 
 static __always_inline
-unsigned long cass_cpu_util(int cpu, bool sync)
+unsigned long cass_cpu_util(int cpu, int this_cpu, bool sync)
 {
+#ifdef CONFIG_SCHED_WALT
+	unsigned long util = cpu_rq(cpu)->walt_stats.cumulative_runnable_avg_scaled;
+#else
 	struct cfs_rq *cfs_rq = &cpu_rq(cpu)->cfs;
 	unsigned long util = READ_ONCE(cfs_rq->avg.util_avg);
+#endif
 
 	/* Deduct @current's util from this CPU if this is a sync wake */
-	if (sync && cpu == smp_processor_id())
-		lsub_positive(&util, task_util(current));
+	if (sync && cpu == this_cpu)
+		sub_positive(&util, task_util(current));
 
+#ifndef CONFIG_SCHED_WALT
 	if (sched_feat(UTIL_EST))
 		util = max_t(unsigned long, util,
 			     READ_ONCE(cfs_rq->avg.util_est.enqueued));
+#endif
+
+	return util;
+}
+
+static __always_inline
+unsigned long cass_task_util(struct task_struct *p)
+{
+	/* task_util_est(), clamped by uclamp when it is enabled */
+	unsigned long util = uclamp_task_util(p);
+
+#ifdef CONFIG_SCHED_TUNE
+	/* schedtune.boost plays the role of uclamp.min */
+	util = clamp_t(long, (long)util + schedtune_task_margin(p), 0,
+		       SCHED_CAPACITY_SCALE);
+#endif
 
 	return util;
 }
@@ -53,7 +83,7 @@ unsigned long cass_cpu_util(int cpu, bool sync)
 static __always_inline
 bool cass_cpu_better(const struct cass_cpu_cand *a,
 		     const struct cass_cpu_cand *b,
-		     int prev_cpu, bool sync)
+		     int this_cpu, int prev_cpu, bool sync)
 {
 #define cass_cmp(a, b) ({ res = (a) - (b); })
 #define cass_eq(a, b) ({ res = (a) == (b); })
@@ -64,8 +94,7 @@ bool cass_cpu_better(const struct cass_cpu_cand *a,
 		goto done;
 
 	/* Prefer the current CPU for sync wakes */
-	if (sync && (cass_eq(a->cpu, smp_processor_id()) ||
-		     !cass_cmp(b->cpu, smp_processor_id())))
+	if (sync && (cass_eq(a->cpu, this_cpu) || !cass_cmp(b->cpu, this_cpu)))
 		goto done;
 
 	/* Prefer the CPU with higher capacity */
@@ -89,44 +118,47 @@ bool cass_cpu_better(const struct cass_cpu_cand *a,
 done:
 	/* @a is a better CPU than @b if @res is positive */
 	return res > 0;
+#undef cass_cmp
+#undef cass_eq
 }
 
+/* Returns -1 if there is no usable CPU */
 static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync)
 {
 	/* Initialize @best such that @best always has a valid CPU at the end */
-	struct cass_cpu_cand cands[2], *best = cands, *curr;
+	struct cass_cpu_cand cands[2] = { { .cpu = -1 } }, *best = cands, *curr;
 	struct cpuidle_state *idle_state;
+	int this_cpu = raw_smp_processor_id();
 	bool has_idle = false;
 	unsigned long p_util;
 	int cidx = 0, cpu;
 
 	/* Get the utilization for this task */
-	p_util = clamp(task_util_est(p),
-		       uclamp_eff_value(p, UCLAMP_MIN),
-		       uclamp_eff_value(p, UCLAMP_MAX));
+	p_util = cass_task_util(p);
 
 	/*
-	 * Find the best CPU to wake @p on. Although idle_get_state() requires
-	 * an RCU read lock, an RCU read lock isn't needed because we're not
-	 * preemptible and RCU-sched is unified with normal RCU. Therefore,
-	 * non-preemptible contexts are implicitly RCU-safe.
+	 * Find the best CPU to wake @p on. idle_get_state() requires an RCU
+	 * read lock, and on 4.19 RCU-sched isn't unified with normal RCU yet.
 	 */
-	for_each_cpu_and(cpu, p->cpus_ptr, cpu_active_mask) {
+	rcu_read_lock();
+	for_each_cpu_and(cpu, &p->cpus_allowed, cpu_active_mask) {
+		/* CPUs isolated by core_ctl don't take new tasks */
+		if (cpu_isolated(cpu))
+			continue;
+
 		/* Use the free candidate slot */
 		curr = &cands[cidx];
 		curr->cpu = cpu;
 
 		/*
-		 * Check if this CPU is idle or only has SCHED_IDLE tasks. For
-		 * sync wakes, always treat the current CPU as idle.
+		 * Check if this CPU is idle. For sync wakes, treat the current
+		 * CPU as idle if @current is the only running task.
 		 */
-		if ((sync && cpu == smp_processor_id()) ||
-		    available_idle_cpu(cpu) || sched_idle_cpu(cpu)) {
+		if ((sync && cpu == this_cpu && cpu_rq(cpu)->nr_running == 1) ||
+		    available_idle_cpu(cpu)) {
 			/* Discard any previous non-idle candidate */
-			if (!has_idle) {
+			if (!has_idle)
 				best = curr;
-				cidx ^= 1;
-			}
 			has_idle = true;
 
 			/* Nonzero exit latency indicates this CPU is idle */
@@ -146,43 +178,48 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync)
 		}
 
 		/* Get this CPU's utilization, possibly without @current */
-		curr->util = cass_cpu_util(cpu, sync);
+		curr->util = cass_cpu_util(cpu, this_cpu, sync);
 
 		/*
-		 * Add @p's utilization to this CPU if it's not @p's CPU, to
-		 * find what this CPU's relative utilization would look like
-		 * if @p were on it.
+		 * Add @p's utilization to this CPU to find what this CPU's
+		 * relative utilization would look like if @p were on it. PELT
+		 * keeps @p's blocked utilization on its previous CPU; WALT
+		 * doesn't, so there it is added everywhere.
 		 */
-		if (cpu != task_cpu(p))
+		if (IS_ENABLED(CONFIG_SCHED_WALT) || cpu != task_cpu(p))
 			curr->util += p_util;
 
 		/*
 		 * Get the current capacity of this CPU adjusted for thermal
 		 * pressure as well as IRQ and RT-task time.
 		 */
-		curr->cap = capacity_of(cpu);
+		curr->cap = max(capacity_of(cpu), 1UL);
 
 		/* Calculate the relative utilization for this CPU candidate */
 		curr->util = curr->util * SCHED_CAPACITY_SCALE / curr->cap;
 
-		/* If @best == @curr then there's no need to compare them */
-		if (best == curr)
-			continue;
-
-		/* Check if this CPU is better than the best CPU found */
-		if (cass_cpu_better(curr, best, prev_cpu, sync)) {
+		/*
+		 * Check if this CPU is better than the best CPU found so far.
+		 * If @best == @curr then there's no need to compare them, but
+		 * cidx still needs to be changed to the other candidate slot.
+		 */
+		if (best == curr ||
+		    cass_cpu_better(curr, best, this_cpu, prev_cpu, sync)) {
 			best = curr;
 			cidx ^= 1;
 		}
 	}
+	rcu_read_unlock();
 
 	return best->cpu;
 }
 
 static int cass_select_task_rq_fair(struct task_struct *p, int prev_cpu,
-				    int sd_flag, int wake_flags)
+				    int sd_flag, int wake_flags,
+				    int sibling_count_hint)
 {
 	bool sync;
+	int cpu;
 
 	/* Don't balance on exec since we don't know what @p will look like */
 	if (sd_flag & SD_BALANCE_EXEC)
@@ -193,13 +230,25 @@ static int cass_select_task_rq_fair(struct task_struct *p, int prev_cpu,
 	 * first valid CPU since it's possible for certain types of tasks to run
 	 * on inactive CPUs.
 	 */
-	if (unlikely(!cpumask_intersects(p->cpus_ptr, cpu_active_mask)))
-		return cpumask_first(p->cpus_ptr);
+	if (unlikely(!cpumask_intersects(&p->cpus_allowed, cpu_active_mask)))
+		return cpumask_first(&p->cpus_allowed);
+
+	/* Qualcomm placement boosts keep the stock energy-aware path */
+	if (task_boost_policy(p) != SCHED_BOOST_NONE || per_task_boost(p) > 0)
+		return select_task_rq_fair(p, prev_cpu, sd_flag, wake_flags,
+					   sibling_count_hint);
 
 	/* cass_best_cpu() needs the task's utilization, so sync it up */
 	if (!(sd_flag & SD_BALANCE_FORK))
 		sync_entity_load_avg(&p->se);
 
 	sync = (wake_flags & WF_SYNC) && !(current->flags & PF_EXITING);
-	return cass_best_cpu(p, prev_cpu, sync);
+	cpu = cass_best_cpu(p, prev_cpu, sync);
+
+	/* Every allowed CPU is isolated: let the stock path pick one */
+	if (unlikely(cpu < 0))
+		return select_task_rq_fair(p, prev_cpu, sd_flag, wake_flags,
+					   sibling_count_hint);
+
+	return cpu;
 }
