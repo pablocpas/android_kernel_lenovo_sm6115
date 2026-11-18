@@ -821,13 +821,14 @@ extern pgd_t tramp_pg_dir[PTRS_PER_PGD];
 extern int kern_addr_valid(unsigned long addr);
 
 /*
- * 4.19 has no cpu_has_hw_af capability; __cpu_setup() sets TCR_HA at boot
- * under CONFIG_ARM64_HW_AFDBM when the CPU implements the HW access flag.
+ * Como upstream: solo hay bit de acceso por hardware si la CPU implementa
+ * HAFDBS. Cortex-A73/A53 (ARMv8.0) no lo tienen, y MGLRU no debe recorrer
+ * las tablas de paginas en ellos.
  */
 #define arch_has_hw_pte_young	arch_has_hw_pte_young
 static inline bool arch_has_hw_pte_young(void)
 {
-	return IS_ENABLED(CONFIG_ARM64_HW_AFDBM);
+	return cpu_has_hw_af();
 }
 
 #define pmd_leaf	pmd_leaf
