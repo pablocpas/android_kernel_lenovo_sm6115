@@ -1631,7 +1631,6 @@ unsigned long reclaim_pages_from_list(struct list_head *page_list,
 unsigned long reclaim_pages(struct list_head *page_list)
 {
 	unsigned long nr_reclaimed = 0;
-	unsigned int noreclaim_flag;
 	struct scan_control sc = {
 		.gfp_mask = GFP_KERNEL,
 		.priority = DEF_PRIORITY,
@@ -1639,9 +1638,6 @@ unsigned long reclaim_pages(struct list_head *page_list)
 		.may_unmap = 1,
 		.may_swap = 1,
 	};
-
-	/* no recursive reclaim while the pages are isolated */
-	noreclaim_flag = memalloc_noreclaim_save();
 
 	while (!list_empty(page_list)) {
 		int nid = page_to_nid(lru_to_page(page_list));
@@ -1664,8 +1660,6 @@ unsigned long reclaim_pages(struct list_head *page_list)
 			putback_lru_page(page);
 		}
 	}
-
-	memalloc_noreclaim_restore(noreclaim_flag);
 
 	return nr_reclaimed;
 }
