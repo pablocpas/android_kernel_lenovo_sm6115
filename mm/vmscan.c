@@ -1625,6 +1625,52 @@ unsigned long reclaim_pages_from_list(struct list_head *page_list,
 #endif
 
 /*
+ * Reclaim a list of isolated pages for MADV_PAGEOUT. The caller does not
+ * account them in NR_ISOLATED_*, so a pgdat is always passed down.
+ */
+unsigned long reclaim_pages(struct list_head *page_list)
+{
+	unsigned long nr_reclaimed = 0;
+	unsigned int noreclaim_flag;
+	struct scan_control sc = {
+		.gfp_mask = GFP_KERNEL,
+		.priority = DEF_PRIORITY,
+		.may_writepage = 1,
+		.may_unmap = 1,
+		.may_swap = 1,
+	};
+
+	/* no recursive reclaim while the pages are isolated */
+	noreclaim_flag = memalloc_noreclaim_save();
+
+	while (!list_empty(page_list)) {
+		int nid = page_to_nid(lru_to_page(page_list));
+		LIST_HEAD(node_page_list);
+		struct page *page, *next;
+
+		list_for_each_entry_safe(page, next, page_list, lru) {
+			if (page_to_nid(page) != nid)
+				continue;
+			ClearPageActive(page);
+			list_move(&page->lru, &node_page_list);
+		}
+
+		nr_reclaimed += shrink_page_list(&node_page_list,
+						 NODE_DATA(nid), &sc, 0,
+						 NULL, false);
+		while (!list_empty(&node_page_list)) {
+			page = lru_to_page(&node_page_list);
+			list_del(&page->lru);
+			putback_lru_page(page);
+		}
+	}
+
+	memalloc_noreclaim_restore(noreclaim_flag);
+
+	return nr_reclaimed;
+}
+
+/*
  * Attempt to remove the specified page from its LRU.  Only take this page
  * if it is of the appropriate PageActive status.  Pages which are being
  * freed elsewhere are also ignored.
