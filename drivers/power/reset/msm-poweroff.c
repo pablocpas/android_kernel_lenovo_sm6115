@@ -486,11 +486,18 @@ static void msm_restart_prepare(const char *cmd)
 				(cmd != NULL && cmd[0] != '\0'));
 	}
 
-	if (force_warm_reboot)
+	/*
+	 * J606F: qcom,force-warm-reboot solo sirve para conservar pstore tras un
+	 * panic. En un reinicio normal, reset completo del PMIC como en stock: en
+	 * caliente, el chip Wi-Fi/Bluetooth no llega a perder la alimentacion.
+	 */
+	if (force_warm_reboot && in_panic) {
 		pr_info("Forcing a warm reset of the system\n");
+		need_warm_reset = true;
+	}
 
 	/* Hard reset the PMIC unless memory contents must be maintained. */
-	if (force_warm_reboot || need_warm_reset)
+	if (need_warm_reset)
 		qpnp_pon_system_pwr_off(PON_POWER_OFF_WARM_RESET);
 	else
 		qpnp_pon_system_pwr_off(PON_POWER_OFF_HARD_RESET);
