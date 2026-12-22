@@ -7329,6 +7329,9 @@ void __init sched_init(void)
 	task_group_cache = KMEM_CACHE(task_group, 0);
 
 	list_add(&root_task_group.list, &task_groups);
+#if defined(CONFIG_SCHED_WALT) && defined(CONFIG_UCLAMP_TASK_GROUP)
+	root_task_group.sched_boost_enabled = true;
+#endif
 	INIT_LIST_HEAD(&root_task_group.children);
 	INIT_LIST_HEAD(&root_task_group.siblings);
 	autogroup_init(&init_task);
@@ -7640,6 +7643,55 @@ void ia64_set_curr_task(int cpu, struct task_struct *p)
 /* task_group_lock serializes the addition/removal of task groups */
 static DEFINE_SPINLOCK(task_group_lock);
 
+#if defined(CONFIG_SCHED_WALT) && defined(CONFIG_UCLAMP_TASK_GROUP)
+/* The WALT knobs of SchedTune, moved to the cpu controller as in msm-5.4 */
+void update_cgroup_boost_settings(void)
+{
+	struct task_group *tg;
+
+	rcu_read_lock();
+	list_for_each_entry_rcu(tg, &task_groups, list) {
+		if (!tg->sched_boost_no_override)
+			tg->sched_boost_enabled = false;
+	}
+	rcu_read_unlock();
+}
+
+void restore_cgroup_boost_settings(void)
+{
+	struct task_group *tg;
+
+	rcu_read_lock();
+	list_for_each_entry_rcu(tg, &task_groups, list)
+		tg->sched_boost_enabled = true;
+	rcu_read_unlock();
+}
+
+bool task_sched_boost(struct task_struct *p)
+{
+	bool enabled;
+
+	rcu_read_lock();
+	enabled = container_of(task_css(p, cpu_cgrp_id), struct task_group,
+			       css)->sched_boost_enabled;
+	rcu_read_unlock();
+
+	return enabled;
+}
+
+bool schedtune_task_colocated(struct task_struct *p)
+{
+	bool colocated;
+
+	rcu_read_lock();
+	colocated = container_of(task_css(p, cpu_cgrp_id), struct task_group,
+				 css)->colocate;
+	rcu_read_unlock();
+
+	return colocated;
+}
+#endif
+
 static inline void alloc_uclamp_sched_group(struct task_group *tg,
 					    struct task_group *parent)
 {
@@ -7678,6 +7730,9 @@ struct task_group *sched_create_group(struct task_group *parent)
 		goto err;
 
 	alloc_uclamp_sched_group(tg, parent);
+#if defined(CONFIG_SCHED_WALT) && defined(CONFIG_UCLAMP_TASK_GROUP)
+	tg->sched_boost_enabled = true;
+#endif
 
 	return tg;
 
@@ -7903,6 +7958,11 @@ static void cpu_cgroup_attach(struct cgroup_taskset *tset)
 
 	cgroup_taskset_for_each(task, css, tset)
 		sched_move_task(task);
+
+#if defined(CONFIG_SCHED_WALT) && defined(CONFIG_UCLAMP_TASK_GROUP)
+	cgroup_taskset_for_each(task, css, tset)
+		sync_cgroup_colocation(task, css_tg(css)->colocate);
+#endif
 }
 
 #ifdef CONFIG_UCLAMP_TASK_GROUP
@@ -8101,6 +8161,41 @@ static u64 cpu_uclamp_ls_read_u64(struct cgroup_subsys_state *css,
 
 	return (u64) tg->latency_sensitive;
 }
+
+#ifdef CONFIG_SCHED_WALT
+static u64 sched_boost_override_read(struct cgroup_subsys_state *css,
+				     struct cftype *cft)
+{
+	return css_tg(css)->sched_boost_no_override;
+}
+
+static int sched_boost_override_write(struct cgroup_subsys_state *css,
+				      struct cftype *cft, u64 override)
+{
+	css_tg(css)->sched_boost_no_override = !!override;
+	return 0;
+}
+
+static u64 sched_colocate_read(struct cgroup_subsys_state *css,
+			       struct cftype *cft)
+{
+	return css_tg(css)->colocate;
+}
+
+static int sched_colocate_write(struct cgroup_subsys_state *css,
+				struct cftype *cft, u64 colocate)
+{
+	struct task_group *tg = css_tg(css);
+
+	/* Tasks are only synced when they enter: set it before any does */
+	if (tg->colocate_update_disabled)
+		return -EPERM;
+
+	tg->colocate = !!colocate;
+	tg->colocate_update_disabled = true;
+	return 0;
+}
+#endif /* CONFIG_SCHED_WALT */
 #endif /* CONFIG_UCLAMP_TASK_GROUP */
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
@@ -8467,6 +8562,20 @@ static struct cftype cpu_legacy_files[] = {
 		.read_u64 = cpu_uclamp_ls_read_u64,
 		.write_u64 = cpu_uclamp_ls_write_u64,
 	},
+#ifdef CONFIG_SCHED_WALT
+	{
+		.name = "uclamp.sched_boost_no_override",
+		.flags = CFTYPE_NOT_ON_ROOT,
+		.read_u64 = sched_boost_override_read,
+		.write_u64 = sched_boost_override_write,
+	},
+	{
+		.name = "uclamp.colocate",
+		.flags = CFTYPE_NOT_ON_ROOT,
+		.read_u64 = sched_colocate_read,
+		.write_u64 = sched_colocate_write,
+	},
+#endif
 #endif
 	{ }	/* Terminate */
 };
@@ -8654,6 +8763,20 @@ static struct cftype cpu_files[] = {
 		.read_u64 = cpu_uclamp_ls_read_u64,
 		.write_u64 = cpu_uclamp_ls_write_u64,
 	},
+#ifdef CONFIG_SCHED_WALT
+	{
+		.name = "uclamp.sched_boost_no_override",
+		.flags = CFTYPE_NOT_ON_ROOT,
+		.read_u64 = sched_boost_override_read,
+		.write_u64 = sched_boost_override_write,
+	},
+	{
+		.name = "uclamp.colocate",
+		.flags = CFTYPE_NOT_ON_ROOT,
+		.read_u64 = sched_colocate_read,
+		.write_u64 = sched_colocate_write,
+	},
+#endif
 #endif
 	{ }	/* terminate */
 };
