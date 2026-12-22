@@ -1184,8 +1184,14 @@ void mem_cgroup_update_lru_size(struct lruvec *lruvec, enum lru_list lru,
 	if (nr_pages < 0)
 		*lru_size += nr_pages;
 
+	/*
+	 * MGLRU moves a page to another generation right away but batches the
+	 * size update until reset_batch_size(). If the page is isolated in
+	 * between, the size is transiently negative; resetting it to zero here
+	 * would turn that into a permanent error once the batch is flushed.
+	 */
 	size = *lru_size;
-	if (WARN_ONCE(size < 0,
+	if (!lru_gen_enabled() && WARN_ONCE(size < 0,
 		"%s(%p, %d, %d): lru_size %ld\n",
 		__func__, lruvec, lru, nr_pages, size)) {
 		VM_BUG_ON(1);
