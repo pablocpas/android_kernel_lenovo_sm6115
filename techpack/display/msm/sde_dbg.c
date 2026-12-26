@@ -301,6 +301,8 @@ static void _sde_debug_bus_ppb1_dump(void __iomem *mem_base,
 			entry->wr_addr, entry->block_id, entry->test_id, val);
 }
 
+/* SDE 5.x (SM8150/SM6150/SDMMAGPIE/TRINKET) has no Kconfig in this 4.19 tree */
+#if 0
 static struct sde_debug_bus_entry dbg_bus_sde_sm8150[] = {
 
 	/* Unpack 0 sspp 0*/
@@ -1561,6 +1563,7 @@ static struct sde_debug_bus_entry dbg_bus_sde_sm8150[] = {
 	{ DBGBUS_PERIPH, 72, 5},
 
 };
+#endif
 
 static struct sde_debug_bus_entry dbg_bus_sde_kona[] = {
 
@@ -4693,6 +4696,7 @@ void sde_dbg_init_dbg_buses(u32 hwversion)
 	memset(&dbg->dbgbus_sde, 0, sizeof(dbg->dbgbus_sde));
 	memset(&dbg->dbgbus_vbif_rt, 0, sizeof(dbg->dbgbus_vbif_rt));
 
+#if 0
 	if (IS_SM8150_TARGET(hwversion) || IS_SM6150_TARGET(hwversion) ||
 				IS_SDMMAGPIE_TARGET(hwversion) ||
 				IS_SDMTRINKET_TARGET(hwversion)) {
@@ -4710,7 +4714,10 @@ void sde_dbg_init_dbg_buses(u32 hwversion)
 		dbg->dbgbus_dsi.size = 0;
 		dbg->dbgbus_vbif_rt.cmn.name = DBGBUS_NAME_VBIF_RT;
 		dbg->dbgbus_vbif_rt.cmn.enable_mask = DEFAULT_DBGBUS_VBIFRT;
-	} else if (IS_SDE_MAJOR_SAME(hwversion, SDE_HW_VER_600)) {
+		return;
+	}
+#endif
+	if (IS_SDE_MAJOR_SAME(hwversion, SDE_HW_VER_600)) {
 		dbg->dbgbus_sde.entries = dbg_bus_sde_kona;
 		dbg->dbgbus_sde.cmn.entries_size =
 				ARRAY_SIZE(dbg_bus_sde_kona);
