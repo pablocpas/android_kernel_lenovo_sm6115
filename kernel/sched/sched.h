@@ -470,6 +470,19 @@ struct task_group {
 	/* Latency-sensitive flag used for a task group */
 	unsigned int		latency_sensitive;
 #endif
+#if defined(CONFIG_SCHED_WALT) && defined(CONFIG_UCLAMP_TASK_GROUP)
+	/*
+	 * What SchedTune keeps in its own cgroup, as in msm-5.4.
+	 * sched_boost_no_override: keep sched_boost under conservative boost.
+	 * sched_boost_enabled: whether the group is eligible for sched_boost.
+	 * colocate: the tasks of the group join the default colocation group;
+	 * it can only be written once.
+	 */
+	bool			sched_boost_no_override;
+	bool			sched_boost_enabled;
+	bool			colocate;
+	bool			colocate_update_disabled;
+#endif
 
 };
 
@@ -3013,7 +3026,7 @@ extern struct sched_cluster *rq_cluster(struct rq *rq);
 extern void reset_task_stats(struct task_struct *p);
 extern void clear_top_tasks_bitmap(unsigned long *bitmap);
 
-#if defined(CONFIG_SCHED_TUNE)
+#if defined(CONFIG_SCHED_TUNE) || defined(CONFIG_UCLAMP_TASK_GROUP)
 extern bool task_sched_boost(struct task_struct *p);
 extern int sync_cgroup_colocation(struct task_struct *p, bool insert);
 extern bool schedtune_task_colocated(struct task_struct *p);

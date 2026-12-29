@@ -25,20 +25,23 @@
 #define TIME_BUF_LEN  17
 #define DBG_EVENT_LEN  143
 
-#define ENABLE_EVENT_LOG 1
+#define ENABLE_EVENT_LOG 0
 
 #define USB_BAM_NR_PORTS	4
 
 #define ARRAY_INDEX_FROM_ADDR(base, addr) ((addr) - (base))
 
+#if ENABLE_EVENT_LOG
 static unsigned int enable_event_log = ENABLE_EVENT_LOG;
 module_param(enable_event_log, uint, 0644);
 MODULE_PARM_DESC(enable_event_log, "enable event logging in debug buffer");
+#endif
 
 #define LOGLEVEL_NONE 8
 #define LOGLEVEL_DEBUG 7
 #define LOGLEVEL_ERR 3
 
+#if ENABLE_EVENT_LOG
 #define log_event(log_level, x...)					\
 do {									\
 	unsigned long flags;						\
@@ -56,6 +59,15 @@ do {									\
 		write_unlock_irqrestore(&usb_bam_dbg.lck, flags);	\
 	}								\
 } while (0)
+#else
+#define log_event(log_level, x...)					\
+do {									\
+	if (log_level == LOGLEVEL_DEBUG)				\
+		pr_debug(x);						\
+	else if (log_level == LOGLEVEL_ERR)				\
+		pr_err(x);						\
+} while (0)
+#endif
 
 #define log_event_none(x, ...) log_event(LOGLEVEL_NONE, x, ##__VA_ARGS__)
 #define log_event_dbg(x, ...) log_event(LOGLEVEL_DEBUG, x, ##__VA_ARGS__)
@@ -310,6 +322,7 @@ static int __usb_bam_register_wake_cb(enum usb_ctrl bam_type, int idx,
 static void wait_for_prod_release(enum usb_ctrl cur_bam);
 static void usb_bam_start_suspend(struct usb_bam_ipa_handshake_info *info_ptr);
 
+#if ENABLE_EVENT_LOG
 static struct {
 	char buf[DBG_MAX_MSG][DBG_MSG_LEN];   /* buffer */
 	unsigned int idx;   /* index */
@@ -330,6 +343,7 @@ static void __maybe_unused put_timestamp(char *tbuf)
 	snprintf(tbuf, TIME_BUF_LEN, "[%5lu.%06lu]: ", (unsigned long)t,
 		nanosec_rem);
 }
+#endif
 
 void msm_bam_set_hsic_host_dev(struct device *dev)
 {

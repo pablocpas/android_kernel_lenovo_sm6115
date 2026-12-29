@@ -1181,6 +1181,12 @@ static int32_t nvt_parse_dt(struct device *dev)
 	NVT_LOG("novatek,pen-support=%d\n", ts->pen_support);
 
 	ts->stylus_resol_double = of_property_read_bool(np, "novatek,stylus-resol-double");
+	/*
+	 * The stock dtbo of the TB-J606F lacks the property, but its firmware
+	 * reports the pen at twice the panel resolution (up to 2400x4000).
+	 */
+	if (ts->pen_support)
+		ts->stylus_resol_double = true;
 	NVT_LOG("novatek,stylus-resol-double=%d\n", ts->stylus_resol_double);
 
 	ret = of_property_read_u32(np, "novatek,swrst-n8-addr", &SWRST_N8_ADDR);
