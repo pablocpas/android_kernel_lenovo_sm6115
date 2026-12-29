@@ -1287,7 +1287,15 @@ static int mt_touch_input_configured(struct hid_device *hdev,
 	if (ret)
 		return ret;
 
-	app->mt_flags = 0;
+	/*
+	 * Do not clear app->mt_flags here. The mt_application outlives the
+	 * input device: when the hid_inputs are torn down and set up again on
+	 * the same hid_device (the CONFIG_LENOVO dock handling in i2c-hid does
+	 * hidinput_disconnect()/hidinput_connect() for the P11 keyboard pack),
+	 * mt_find_application() returns this application again and the flags
+	 * are only set when it is allocated. With them cleared, the new input
+	 * device is registered without INPUT_MT_POINTER.
+	 */
 	return 0;
 }
 
